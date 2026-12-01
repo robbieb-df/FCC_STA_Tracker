@@ -214,7 +214,13 @@ def fetch_stas(applicant: str = APPLICANT_NAME) -> list[dict]:
         try:
             print("1. Opening search page...")
             page.goto(SEARCH_URL, wait_until="domcontentloaded", timeout=60000)
+            # remove the following after debug is completed
             print("   Page loaded.")
+            print(f"   Current URL: {page.url}")
+            print(f"   Title: {page.title()}")
+            Path("fcc_debug.html").write_text(page.content(), encoding="utf-8")
+            print("   Saved fcc_debug.html for inspection")
+            # remove the above after debug is completed
 
             page.fill('input[name="name_licensee"]', applicant)
 
