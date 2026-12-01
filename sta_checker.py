@@ -205,23 +205,19 @@ def fetch_stas(applicant: str = APPLICANT_NAME) -> list[dict]:
     records = []
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
+        browser = p.chromium.launch(headless=True,
+        args=["--disable-blink-features=AutomationControlled"])
+        viewport_config = {"width": 1280, "height": 800}
+        # noinspection PyTypeChecker
         context = browser.new_context(
-            user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-        )
+            user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            viewport=viewport_config, locale="en-US", )
         page = context.new_page()
 
         try:
             print("1. Opening search page...")
             page.goto(SEARCH_URL, wait_until="domcontentloaded", timeout=60000)
-            # remove the following after debug is completed
-            print("   Page loaded.")
-            print(f"   Current URL: {page.url}")
-            print(f"   Title: {page.title()}")
-            Path("fcc_debug.html").write_text(page.content(), encoding="utf-8")
-            print("   Saved fcc_debug.html for inspection")
-            # remove the above after debug is completed
-
+            page.wait_for_selector('input[name="name_licensee"]', timeout=30000)
             page.fill('input[name="name_licensee"]', applicant)
 
             sta = page.locator('input[name="special_temporary_authority"]')
