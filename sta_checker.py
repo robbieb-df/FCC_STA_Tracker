@@ -16,6 +16,7 @@ from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 import re
 from bs4 import BeautifulSoup
+import time
 
 
 # ============================================================
@@ -196,6 +197,35 @@ def save_state(records: list[dict]):
             print(f"   {fn}: {err}")
 
 
+def goto_with_retry(page, url, label, attempts=3):
+    """Retry FCC navigation when the page times out."""
+
+    for attempt in range(1, attempts + 1):
+        try:
+            print(
+                f"Opening {label} "
+                f"(attempt {attempt}/{attempts})..."
+            )
+
+            return page.goto(
+                url,
+                wait_until="domcontentloaded",
+                timeout=90000
+            )
+
+        except TimeoutError:
+            if attempt == attempts:
+                print(f"Failed to open {label} after {attempts} attempts.")
+                raise
+
+            delay = attempt * 10
+            print(
+                f"Navigation timed out. "
+                f"Retrying in {delay} seconds..."
+            )
+
+            time.sleep(delay)
+
 # ============================================================
 # FETCH WITH PLAYWRIGHT
 # ============================================================
@@ -222,10 +252,10 @@ def fetch_stas(applicant: str = APPLICANT_NAME) -> list[dict]:
 
             print("1. Opening FCC ELS landing page...")
 
-            landing_response = page.goto(
+            landing_response = goto_with_retry(
+                page,
                 "https://www.fcc.gov/els",
-                wait_until="domcontentloaded",
-                timeout=60000
+                "FCC ELS landing page"
             )
 
             print(
@@ -240,10 +270,10 @@ def fetch_stas(applicant: str = APPLICANT_NAME) -> list[dict]:
 
             print("2. Opening FCC Generic Search page...")
 
-            response = page.goto(
+            response = goto_with_retry(
+                page,
                 SEARCH_URL,
-                wait_until="domcontentloaded",
-                timeout=60000
+                "FCC Generic Search page"
             )
 
             print(
