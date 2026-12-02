@@ -9,7 +9,7 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import json
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import sync_playwright, TimeoutError
 import os
 import smtplib
 from email.mime.text import MIMEText
@@ -205,61 +205,267 @@ def fetch_stas(applicant: str = APPLICANT_NAME) -> list[dict]:
     records = []
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True,
-        args=["--disable-blink-features=AutomationControlled"])
-        viewport_config = {"width": 1280, "height": 800}
-        # noinspection PyTypeChecker
-        context = browser.new_context(
-            user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-            viewport=viewport_config, locale="en-US", )
+        # Use installed Google Chrome rather than bundled Chromium.
+        # This is the configuration that successfully loaded the FCC page.
+        browser = p.chromium.launch(
+            channel="chrome",
+            headless=False
+        )
+
+        context = browser.new_context()
         page = context.new_page()
 
         try:
-            print("1. Opening search page...")
-            page.goto(SEARCH_URL, wait_until="domcontentloaded", timeout=60000)
-            page.wait_for_selector('input[name="name_licensee"]', timeout=30000)
-            page.fill('input[name="name_licensee"]', applicant)
+            # ------------------------------------------------
+            # STEP 1: Open FCC ELS landing page
+            # ------------------------------------------------
 
-            sta = page.locator('input[name="special_temporary_authority"]')
+            print("1. Opening FCC ELS landing page...")
+
+            landing_response = page.goto(
+                "https://www.fcc.gov/els",
+                wait_until="domcontentloaded",
+                timeout=60000
+            )
+
+            print(
+                "   Landing page HTTP status:",
+                landing_response.status if landing_response else "No response"
+            )
+            print("   Landing page title:", page.title())
+
+            # ------------------------------------------------
+            # STEP 2: Open Generic Search
+            # ------------------------------------------------
+
+            print("2. Opening FCC Generic Search page...")
+
+            response = page.goto(
+                SEARCH_URL,
+                wait_until="domcontentloaded",
+                timeout=60000
+            )
+
+            print(
+                "   HTTP status:",
+                response.status if response else "No response"
+            )
+            print("   Final URL:", page.url)
+            print("   Page title:", page.title())
+
+            # Check for HTTP-level access restrictions.
+            if response and response.status == 403:
+                raise RuntimeError(
+                    "FCC returned HTTP 403 Access Denied."
+                )
+
+            if response and response.status >= 400:
+                raise RuntimeError(
+                    f"FCC returned HTTP {response.status}."
+                )
+
+            if "Access Denied" in page.title():
+                raise RuntimeError(
+                    "FCC returned an Access Denied page."
+                )
+
+            # ------------------------------------------------
+            # STEP 3: Inspect page content
+            # ------------------------------------------------
+
+            content = page.locator("body").inner_text()
+
+            print("   Page content:")
+            print(content[:1500])
+
+            # Save the search page for diagnostic purposes.
+            Path("fcc_search_page.html").write_text(
+                page.content(),
+                encoding="utf-8"
+            )
+
+            print("   Saved fcc_search_page.html")
+
+            # ------------------------------------------------
+            # STEP 4: Inspect all input fields
+            # ------------------------------------------------
+
+            print("3. Inspecting FCC search form fields...")
+
+            inputs = page.locator("input").evaluate_all("""
+                elements => elements.map(el => ({
+                    name: el.name,
+                    id: el.id,
+                    type: el.type,
+                    value: el.value
+                }))
+            """)
+
+            for field in inputs:
+                print("   Input:", field)
+
+            # ------------------------------------------------
+            # STEP 5: Verify Applicant Name field
+            # ------------------------------------------------
+
+            search_field = page.locator(
+                'input[name="name_licensee"]'
+            )
+
+            field_count = search_field.count()
+
+            print("   Applicant field count:", field_count)
+
+            if field_count == 0:
+                raise RuntimeError(
+                    "Applicant Name field was not found. "
+                    "Check fcc_search_page.html and the printed "
+                    "input-field names."
+                )
+
+            search_field.fill(applicant)
+
+            print(f"   Entered applicant name: {applicant}")
+
+            # ------------------------------------------------
+            # STEP 6: Select STA search criteria
+            # ------------------------------------------------
+
+            print("4. Selecting STA search criteria...")
+
+            sta = page.locator(
+                'input[name="special_temporary_authority"]'
+            )
+
+            if sta.count() == 0:
+                raise RuntimeError(
+                    "STA checkbox was not found."
+                )
+
             if not sta.is_checked():
                 sta.check()
 
-            all_status = page.locator('input[name="all"]')
-            if all_status.is_checked():
+            all_status = page.locator(
+                'input[name="all"]'
+            )
+
+            if all_status.count() > 0 and all_status.is_checked():
                 all_status.uncheck()
 
-            page.locator('input[name="granted"]').check()
-            page.locator('input[name="pending"]').check()
-            page.locator('input[name="dismissed"]').check()
+            for status_name in ("granted", "pending", "dismissed"):
+                status_locator = page.locator(
+                    f'input[name="{status_name}"]'
+                )
 
-            page.fill('input[name="show_records"]', "100")
+                if status_locator.count() == 0:
+                    raise RuntimeError(
+                        f"Status checkbox '{status_name}' was not found."
+                    )
 
-            print("2. Submitting search (Granted + Pending + Dismissed, 100 records)...")
-            page.click('input[type="submit"][value="Start Search"]')
-            page.wait_for_load_state("domcontentloaded", timeout=90000)
+                if not status_locator.is_checked():
+                    status_locator.check()
+
+            records_field = page.locator(
+                'input[name="show_records"]'
+            )
+
+            if records_field.count() > 0:
+                records_field.fill("100")
+
+            # ------------------------------------------------
+            # STEP 7: Submit search
+            # ------------------------------------------------
+
+            print(
+                "5. Submitting search "
+                "(Granted + Pending + Dismissed, 100 records)..."
+            )
+
+            submit_button = page.locator(
+                'input[type="submit"][value="Start Search"]'
+            )
+
+            if submit_button.count() == 0:
+                raise RuntimeError(
+                    "Start Search button was not found."
+                )
+
+            with page.expect_navigation(
+                wait_until="domcontentloaded",
+                timeout=90000
+            ):
+                submit_button.click()
+
             print("   Results page loaded.")
+            print("   Results URL:", page.url)
+            print("   Results title:", page.title())
+
+            # ------------------------------------------------
+            # STEP 8: Inspect search results
+            # ------------------------------------------------
 
             html = page.content()
-            Path("fcc_last_result.html").write_text(html, encoding="utf-8")
+
+            Path("fcc_last_result.html").write_text(
+                html,
+                encoding="utf-8"
+            )
+
             print("   Saved fcc_last_result.html")
 
             soup = BeautifulSoup(html, "html.parser")
-            rows = soup.select("tr.rowprimary, tr.rowalternate")
-            print(f"3. Found {len(rows)} data rows.")
+
+            rows = soup.select(
+                "tr.rowprimary, tr.rowalternate"
+            )
+
+            print(f"6. Found {len(rows)} data rows.")
+
+            if not rows:
+                print(
+                    "   WARNING: No rows matched the expected "
+                    "FCC result-table selectors."
+                )
+
+                print("   Available table row classes:")
+
+                for tr in soup.find_all("tr"):
+                    print(
+                        "   ",
+                        tr.get("class"),
+                        tr.get_text(" ", strip=True)[:200]
+                    )
+
+            # ------------------------------------------------
+            # STEP 9: Parse records
+            # ------------------------------------------------
 
             for row in rows:
-                cells = [td.get_text(" ", strip=True) for td in row.find_all("td")]
+
+                cells = [
+                    td.get_text(" ", strip=True)
+                    for td in row.find_all("td")
+                ]
 
                 file_number = None
+
                 for cell in cells:
-                    match = re.search(r"\d{4}-EX-[A-Z]{2}-\d{4}", cell)
+                    match = re.search(
+                        r"\d{4}-EX-[A-Z]{2}-\d{4}",
+                        cell
+                    )
+
                     if match:
                         file_number = match.group(0)
                         break
 
                 if not file_number:
                     for a in row.find_all("a", href=True):
-                        match = re.search(r"id_file_num=([^&]+)", a["href"])
+                        match = re.search(
+                            r"id_file_num=([^&]+)",
+                            a["href"]
+                        )
+
                         if match:
                             file_number = match.group(1)
                             break
@@ -268,26 +474,55 @@ def fetch_stas(applicant: str = APPLICANT_NAME) -> list[dict]:
                     continue
 
                 status = "Unknown"
+
                 for cell in reversed(cells):
+
                     cell_lower = cell.lower()
-                    if cell_lower in ("pending", "granted", "denied/dismissed", "expired",
-                                      "grant expired due to new license", "dismissed"):
+
+                    if cell_lower in (
+                        "pending",
+                        "granted",
+                        "denied/dismissed",
+                        "expired",
+                        "grant expired due to new license",
+                        "dismissed"
+                    ):
                         status = cell
                         break
+
                     if "pending" in cell_lower:
                         status = "Pending"
                         break
-                    if "granted" in cell_lower and "expired" not in cell_lower:
+
+                    if (
+                        "granted" in cell_lower
+                        and "expired" not in cell_lower
+                    ):
                         status = "Granted"
                         break
 
-                dates = re.findall(r"\d{2}/\d{2}/\d{4}", " ".join(cells))
+                dates = re.findall(
+                    r"\d{2}/\d{2}/\d{4}",
+                    " ".join(cells)
+                )
+
                 receipt_date = dates[0] if dates else ""
-                status_date = dates[-1] if len(dates) > 1 else (dates[0] if dates else "")
+
+                status_date = (
+                    dates[-1]
+                    if len(dates) > 1
+                    else (dates[0] if dates else "")
+                )
 
                 application_seq = ""
+
                 for a in row.find_all("a", href=True):
-                    match = re.search(r"application_seq=(\d+)", a["href"])
+
+                    match = re.search(
+                        r"application_seq=(\d+)",
+                        a["href"]
+                    )
+
                     if match:
                         application_seq = match.group(1)
                         break
@@ -298,7 +533,11 @@ def fetch_stas(applicant: str = APPLICANT_NAME) -> list[dict]:
                     "applicant": applicant,
                     "call_sign": "",
                     "receipt_date": receipt_date,
-                    "grant_date": status_date if status.lower() == "granted" else "",
+                    "grant_date": (
+                        status_date
+                        if status.lower() == "granted"
+                        else ""
+                    ),
                     "sta_start_date": "",
                     "sta_expiration_date": "",
                     "city": "",
@@ -307,17 +546,31 @@ def fetch_stas(applicant: str = APPLICANT_NAME) -> list[dict]:
                     "purpose_of_operation": "",
                     "raw_row": " | ".join(cells[:12]),
                 }
+
                 records.append(record)
 
-            print(f"4. Successfully parsed {len(records)} records.")
+            print(
+                f"7. Successfully parsed {len(records)} records."
+            )
 
         except Exception as e:
-            print(f"Error during browser automation: {e}")
+
+            print(
+                f"Error during browser automation: {e}"
+            )
+
             try:
-                Path("fcc_error_page.html").write_text(page.content(), encoding="utf-8")
+                Path("fcc_error_page.html").write_text(
+                    page.content(),
+                    encoding="utf-8"
+                )
+                print("Saved fcc_error_page.html")
+
             except Exception:
                 pass
+
             raise
+
         finally:
             browser.close()
 
@@ -329,6 +582,7 @@ def fetch_sta_details(application_seq: str) -> dict:
     Fetch City, State, Operation Start/End Dates, and Purpose of Operation
     from the STA detail page.
     """
+
     result = {
         "city": "",
         "state": "",
@@ -347,65 +601,133 @@ def fetch_sta_details(application_seq: str) -> dict:
 
     try:
         with sync_playwright() as p:
-            browser = p.chromium.launch(headless=True)
-            page = browser.new_page()
-            page.goto(url, wait_until="domcontentloaded", timeout=45000)
 
-            # ----- Station Location (City / State) -----
-            fieldset_loc = page.locator('fieldset[title="Station Location"]')
-            if fieldset_loc.count() > 0:
-                cells = fieldset_loc.locator("td").all_inner_texts()
-                cleaned = [" ".join(c.split()).strip() for c in cells]
+            browser = p.chromium.launch(
+                channel="chrome",
+                headless=False
+            )
 
-                if len(cleaned) >= 3:
-                    candidate_city = cleaned[1]
-                    candidate_state = cleaned[2]
+            context = browser.new_context()
+            page = context.new_page()
 
-                    coord_or_freq = (
-                        r"(\d+\.\d+|GHz|MHz|°|North\s+\d|South\s+\d|"
-                        r"East\s+\d|West\s+\d|Within\s+\d|NAD\s*83)"
+            try:
+                response = page.goto(
+                    url,
+                    wait_until="domcontentloaded",
+                    timeout=45000
+                )
+
+                if response and response.status >= 400:
+                    raise RuntimeError(
+                        f"STA detail page returned HTTP {response.status}"
                     )
 
-                    if candidate_city and not re.search(coord_or_freq, candidate_city, re.IGNORECASE):
-                        result["city"] = candidate_city
-                    if candidate_state and not re.search(coord_or_freq, candidate_state, re.IGNORECASE):
-                        result["state"] = candidate_state
+                if "Access Denied" in page.title():
+                    raise RuntimeError(
+                        "FCC returned an Access Denied page."
+                    )
 
-            # ----- Operation Period (Start / End dates) -----
-            fieldset_period = page.locator(
-                'fieldset:has(legend:has-text("Requested Period of Operation"))'
-            )
-            if fieldset_period.count() > 0:
-                rows = fieldset_period.locator("tr")
-                for i in range(rows.count()):
-                    cells = rows.nth(i).locator("td").all_inner_texts()
-                    cells = [" ".join(c.split()).strip() for c in cells]
+                # ----- Station Location (City / State) -----
 
-                    if len(cells) >= 2:
-                        label = cells[0].lower()
-                        value = cells[1]
+                fieldset_loc = page.locator(
+                    'fieldset[title="Station Location"]'
+                )
 
-                        if "operation start date" in label:
-                            result["sta_start_date"] = value
-                        elif "operation end date" in label:
-                            result["sta_expiration_date"] = value
+                if fieldset_loc.count() > 0:
 
-            # ----- Purpose of Operation -----
-            fieldset_purpose = page.locator('fieldset[title="Purpose of Operation"]')
-            if fieldset_purpose.count() > 0:
-                raw = fieldset_purpose.inner_text()
-                purpose = re.sub(
-                    r"Purpose of Operation\s*|Please explain the purpose of operation:\s*",
-                    "",
-                    raw,
-                    flags=re.IGNORECASE
-                ).strip()
-                result["purpose_of_operation"] = purpose
+                    cells = fieldset_loc.locator(
+                        "td"
+                    ).all_inner_texts()
 
-            browser.close()
+                    cleaned = [
+                        " ".join(c.split()).strip()
+                        for c in cells
+                    ]
+
+                    if len(cleaned) >= 3:
+
+                        candidate_city = cleaned[1]
+                        candidate_state = cleaned[2]
+
+                        coord_or_freq = (
+                            r"(\d+\.\d+|GHz|MHz|°|North\s+\d|"
+                            r"South\s+\d|East\s+\d|West\s+\d|"
+                            r"Within\s+\d|NAD\s*83)"
+                        )
+
+                        if candidate_city and not re.search(
+                            coord_or_freq,
+                            candidate_city,
+                            re.IGNORECASE
+                        ):
+                            result["city"] = candidate_city
+
+                        if candidate_state and not re.search(
+                            coord_or_freq,
+                            candidate_state,
+                            re.IGNORECASE
+                        ):
+                            result["state"] = candidate_state
+
+                # ----- Operation Period (Start / End dates) -----
+
+                fieldset_period = page.locator(
+                    'fieldset:has(legend:has-text("Requested Period of Operation"))'
+                )
+
+                if fieldset_period.count() > 0:
+
+                    rows = fieldset_period.locator("tr")
+
+                    for i in range(rows.count()):
+
+                        cells = rows.nth(i).locator(
+                            "td"
+                        ).all_inner_texts()
+
+                        cells = [
+                            " ".join(c.split()).strip()
+                            for c in cells
+                        ]
+
+                        if len(cells) >= 2:
+
+                            label = cells[0].lower()
+                            value = cells[1]
+
+                            if "operation start date" in label:
+                                result["sta_start_date"] = value
+
+                            elif "operation end date" in label:
+                                result["sta_expiration_date"] = value
+
+                # ----- Purpose of Operation -----
+
+                fieldset_purpose = page.locator(
+                    'fieldset[title="Purpose of Operation"]'
+                )
+
+                if fieldset_purpose.count() > 0:
+
+                    raw = fieldset_purpose.inner_text()
+
+                    purpose = re.sub(
+                        r"Purpose of Operation\s*|Please explain the purpose of operation:\s*",
+                        "",
+                        raw,
+                        flags=re.IGNORECASE
+                    ).strip()
+
+                    result["purpose_of_operation"] = purpose
+
+            finally:
+                browser.close()
 
     except Exception as e:
-        print(f"   → Error fetching STA details for {application_seq}: {e}")
+
+        print(
+            f"   → Error fetching STA details for {application_seq}: {e}"
+        )
 
     return result
 
