@@ -1,8 +1,9 @@
+
 name: FCC STA Checker
 
 on:
   schedule:
-    # Runs once per day at 10:00 UTC (≈ 6:00 AM Eastern during EDT)
+    # Runs once per day at 10:00 UTC
     - cron: '0 10 * * *'
   workflow_dispatch:
 
@@ -32,7 +33,9 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
-          playwright install chromium --with-deps
+          sudo apt-get update
+          sudo apt-get install -y xvfb
+          python -m playwright install --with-deps chrome
 
       - name: Run STA Checker
         env:
@@ -40,7 +43,7 @@ jobs:
           GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
           ALERT_RECIPIENTS_DFEND: ${{ secrets.ALERT_RECIPIENTS_DFEND }}
           ALERT_RECIPIENTS_SENTRYCS: ${{ secrets.ALERT_RECIPIENTS_SENTRYCS }}
-        run: python sta_checker.py
+        run: xvfb-run -a python sta_checker.py
 
       - name: Upload updated databases
         uses: actions/upload-artifact@v4
@@ -50,4 +53,5 @@ jobs:
             sta_tracker.db
             sta_tracker_sentrycs.db
           overwrite: true
-          if-no-files-found: warn
+          if-no-files-found: error
+
