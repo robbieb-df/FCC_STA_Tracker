@@ -37,21 +37,6 @@ jobs:
           sudo apt-get install -y xvfb
           python -m playwright install --with-deps chrome
 
-      - name: Run STA Checker
-        env:
-          GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS }}
-          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
-          ALERT_RECIPIENTS_DFEND: ${{ secrets.ALERT_RECIPIENTS_DFEND }}
-          ALERT_RECIPIENTS_SENTRYCS: ${{ secrets.ALERT_RECIPIENTS_SENTRYCS }}
-        run: xvfb-run -a python sta_checker.py
-
-      - name: Upload updated databases
-        uses: actions/upload-artifact@v4
-        with:
-          name: sta-tracker-dbs
-          path: |
-            sta_tracker.db
-
       - name: Diagnose Gmail SMTP connectivity
         run: |
           python - <<'PY'
@@ -96,7 +81,21 @@ jobs:
                   print(f"FAILED: {type(e).__name__}: {e}")
 
           PY
+
+      - name: Run STA Checker
+        env:
+          GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          ALERT_RECIPIENTS_DFEND: ${{ secrets.ALERT_RECIPIENTS_DFEND }}
+          ALERT_RECIPIENTS_SENTRYCS: ${{ secrets.ALERT_RECIPIENTS_SENTRYCS }}
+        run: xvfb-run -a python sta_checker.py
+
+      - name: Upload updated databases
+        uses: actions/upload-artifact@v4
+        with:
+          name: sta-tracker-dbs
+          path: |
+            sta_tracker.db
             sta_tracker_sentrycs.db
           overwrite: true
           if-no-files-found: error
-
