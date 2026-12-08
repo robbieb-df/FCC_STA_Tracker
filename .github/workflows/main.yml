@@ -79,6 +79,47 @@ jobs:
 
           PY
 
+      - name: Diagnose Gmail SMTP authentication
+        env:
+          GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+        run: |
+          python - <<'PY'
+          import os
+          import smtplib
+          import ssl
+
+          email = os.environ.get("GMAIL_ADDRESS")
+          password = os.environ.get("GMAIL_APP_PASSWORD")
+
+          if not email or not password:
+              print("Gmail credentials are missing.")
+              raise SystemExit(1)
+
+          print("Gmail credentials are present.")
+          print("Attempting SMTP authentication...")
+
+          try:
+              with smtplib.SMTP_SSL(
+                  "smtp.gmail.com",
+                  465,
+                  timeout=30,
+                  context=ssl.create_default_context()
+              ) as server:
+                  server.login(email, password)
+
+              print("Gmail SMTP authentication: SUCCESS")
+
+          except smtplib.SMTPAuthenticationError as e:
+              print(f"AUTHENTICATION FAILED: {e}")
+              raise SystemExit(1)
+
+          except Exception as e:
+              print(f"SMTP TEST FAILED: {type(e).__name__}: {e}")
+              raise SystemExit(1)
+
+          PY
+      
       - name: Run STA Checker
         env:
           GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS }}
