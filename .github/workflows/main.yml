@@ -51,6 +51,51 @@ jobs:
           name: sta-tracker-dbs
           path: |
             sta_tracker.db
+
+      - name: Diagnose Gmail SMTP connectivity
+        run: |
+          python - <<'PY'
+          import socket
+          import ssl
+
+          host = "smtp.gmail.com"
+
+          for port in (465, 587):
+              print(f"\nTesting {host}:{port}")
+
+              try:
+                  raw_socket = socket.create_connection(
+                      (host, port), timeout=10
+                  )
+                  print("TCP connection: SUCCESS")
+
+                  if port == 465:
+                      context = ssl.create_default_context()
+                      connection = context.wrap_socket(
+                          raw_socket, server_hostname=host
+                      )
+                      print("TLS handshake: SUCCESS")
+                  else:
+                      connection = raw_socket
+
+                  connection.settimeout(10)
+                  banner = connection.recv(1024)
+                  print(f"SMTP banner: {banner.decode(errors='replace').strip()}")
+
+                  if port == 587 and banner.startswith(b"220"):
+                      connection.sendall(b"EHLO diagnostic.local\r\n")
+                      response = connection.recv(2048)
+                      print(
+                          "EHLO response:",
+                          response.decode(errors="replace").strip()
+                      )
+
+                  connection.close()
+
+              except Exception as e:
+                  print(f"FAILED: {type(e).__name__}: {e}")
+
+          PY
             sta_tracker_sentrycs.db
           overwrite: true
           if-no-files-found: error
