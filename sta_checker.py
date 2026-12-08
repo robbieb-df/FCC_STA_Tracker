@@ -17,6 +17,7 @@ from email.mime.multipart import MIMEMultipart
 import re
 from bs4 import BeautifulSoup
 import time
+import ssl
 
 
 # ============================================================
@@ -785,6 +786,7 @@ def detect_changes(old: dict, new_records: list[dict]) -> list[tuple]:
     return alerts
 
 
+
 def send_email(subject: str, body: str, recipients: list[str] | None = None) -> bool:
     if recipients is None:
         recipients = []
@@ -803,22 +805,34 @@ def send_email(subject: str, body: str, recipients: list[str] | None = None) -> 
     msg["Subject"] = subject
     msg.attach(MIMEText(body, "plain"))
 
-    try:
-        with smtplib.SMTP(SMTP_SERVER, SMTP_PORT) as server:
-            server.starttls()
-            server.login(GMAIL_ADDRESS, GMAIL_APP_PASSWORD)
-            server.send_message(msg)
+    for attempt in range(1, 4):
+        try:
+            print(f"Sending email (attempt {attempt}/3)...")
 
-        print(f"Email sent → {subject}")
-        return True
+            with smtplib.SMTP(SMTP_SERVER, SMTP_PORT, timeout=30) as server:
+                server.ehlo()
+                server.starttls(context=ssl.create_default_context())
+                server.ehlo()
+                server.login(GMAIL_ADDRESS, GMAIL_APP_PASSWORD)
+                server.send_message(msg)
 
-    except smtplib.SMTPAuthenticationError as e:
-        print(f"Gmail authentication failed (check App Password / 2-Step Verification): {e}")
-        return False
-    except Exception as e:
-        print(f"Failed to send email: {e}")
-        return False
+            print(f"Email sent → {subject}")
+            return True
 
+        except smtplib.SMTPAuthenticationError as e:
+            print(f"Gmail authentication failed (check App Password / 2-Step Verification): {e}")
+            return False
+
+        except Exception as e:
+            print(f"Email attempt {attempt}/3 failed: {e}")
+
+            if attempt < 3:
+                delay = attempt * 5
+                print(f"Retrying in {delay} seconds...")
+                time.sleep(delay)
+
+    print("Email delivery failed after 3 attempts.")
+    return False
 
 def parse_date(date_str: str):
     """Parse MM/DD/YYYY → datetime object. Returns None if invalid."""
