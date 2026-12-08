@@ -31,7 +31,7 @@ APPLICANTS = [
 
 SEARCH_URL = "https://apps.fcc.gov/oetcf/els/reports/GenericSearch.cfm"
 SMTP_SERVER = "smtp.gmail.com"
-SMTP_PORT = 587
+SMTP_PORT = 465
 GMAIL_ADDRESS = os.getenv("GMAIL_ADDRESS", "")
 GMAIL_APP_PASSWORD = os.getenv("GMAIL_APP_PASSWORD", "")
 
@@ -806,13 +806,18 @@ def send_email(subject: str, body: str, recipients: list[str] | None = None) -> 
     msg.attach(MIMEText(body, "plain"))
 
     for attempt in range(1, 4):
+        stage = "opening SMTP connection"
+
         try:
             print(f"Sending email (attempt {attempt}/3)...")
+            print(f"SMTP target: {SMTP_SERVER}:{SMTP_PORT}")
 
-            with smtplib.SMTP(SMTP_SERVER, SMTP_PORT, timeout=30) as server:
-                server.ehlo()
-                server.starttls(context=ssl.create_default_context())
-                server.ehlo()
+            with smtplib.SMTP_SSL(
+                    SMTP_SERVER,
+                    SMTP_PORT,
+                    timeout=30,
+                    context=ssl.create_default_context()
+            ) as server:
                 server.login(GMAIL_ADDRESS, GMAIL_APP_PASSWORD)
                 server.send_message(msg)
 
@@ -820,11 +825,11 @@ def send_email(subject: str, body: str, recipients: list[str] | None = None) -> 
             return True
 
         except smtplib.SMTPAuthenticationError as e:
-            print(f"Gmail authentication failed (check App Password / 2-Step Verification): {e}")
+            print(f"Gmail authentication failed: {e}")
             return False
 
         except Exception as e:
-            print(f"Email attempt {attempt}/3 failed: {e}")
+            print(f"Email attempt {attempt}/3 failed during {stage}: {e}")
 
             if attempt < 3:
                 delay = attempt * 5
