@@ -931,7 +931,7 @@ def send_weekly_summary_if_monday():
     """Send the weekly summary only on Mondays (D-Fend Solutions only)."""
     now = datetime.now(timezone.utc)
 
-    if now.weekday() == 1:  # Monday
+    if now.weekday() == 2:  # Monday
         summary = build_weekly_summary()
         recipients = RECIPIENTS.get("D-Fend Solutions", [])
         sent = send_email(
